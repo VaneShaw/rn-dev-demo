@@ -1,6 +1,6 @@
 # rn-dev-demo
 
-一个基于 React Native 技术栈的个人 Demo 工程。
+一个基于 React Native 技术栈的 Demo 工程。
 
 这个仓库不走“业务 App”方向，而是把常见的 RN 能力点集中到一个可运行项目里，方便持续验证和沉淀：
 
@@ -12,13 +12,9 @@
 - 接口调试 / 请求重放
 - 常用开发者工具页
 
-当前本地工程名仍保留默认 target 名 `AwesomeProject`，仓库定位按 `rn-dev-demo` 维护。
-
 ## 当前功能
 
 ### 1. 开发者工具箱
-
-首页展示工具列表，点击后通过根栈 `push` 进入详情页，详情页会自然隐藏 TabBar。
 
 已实现工具：
 
@@ -113,18 +109,6 @@ npm run android
 ```bash
 npm run ios
 ```
-
-## iOS 真机说明
-
-如果跑真机，需要先在 Xcode 中配置签名：
-
-- 打开 `ios/AwesomeProject.xcworkspace`
-- 选中 target `AwesomeProject`
-- 在 `Signing & Capabilities` 中勾选自动签名
-- 选择你自己的 Development Team
-- 使用你自己的 Bundle Identifier
-
-如果只跑模拟器，一般不需要配置 Team。
 
 ## Deep Link 调试示例
 
