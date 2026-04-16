@@ -65,6 +65,14 @@ export type SplitReplayUrlResult = {
   queryParamsText: string;
 };
 
+export type ImportedCurlRequest = {
+  method: string;
+  path: string;
+  queryParamsText: string;
+  headersText: string;
+  bodyText: string;
+};
+
 const MAX_HISTORY = 80;
 
 export const DEFAULT_REPLAY_ENVIRONMENTS: ReplayEnvironment[] = [
@@ -375,6 +383,211 @@ export function splitReplayUrlForEditor(
   }
 }
 
+export function importCurlCommand(
+  command: string,
+  currentBaseUrl: string,
+): ImportedCurlRequest {
+  const tokens = tokenizeCurlCommand(command);
+  if (tokens.length === 0) {
+    throw new Error('请先输入 cURL 命令。');
+  }
+
+  const [firstToken, ...restTokens] = tokens;
+  if (firstToken !== 'curl') {
+    throw new Error('当前文本不是以 curl 开头的命令。');
+  }
+
+  let method = 'GET';
+  let explicitMethod = false;
+  let url = '';
+  let useGet = false;
+  const headers: Record<string, string> = {};
+  const dataParts: string[] = [];
+
+  for (let index = 0; index < restTokens.length; index += 1) {
+    const token = restTokens[index];
+
+    if (!token) {
+      continue;
+    }
+
+    if (token === '-X' || token === '--request') {
+      const value = restTokens[index + 1];
+      if (!value) {
+        throw new Error('cURL 的请求方法参数不完整。');
+      }
+
+      method = value.trim().toUpperCase() || 'GET';
+      explicitMethod = true;
+      index += 1;
+      continue;
+    }
+
+    if (token.startsWith('--request=')) {
+      method = token.slice('--request='.length).trim().toUpperCase() || 'GET';
+      explicitMethod = true;
+      continue;
+    }
+
+    if (token.startsWith('-X') && token.length > 2) {
+      method = token.slice(2).trim().toUpperCase() || 'GET';
+      explicitMethod = true;
+      continue;
+    }
+
+    if (token === '--url') {
+      const value = restTokens[index + 1];
+      if (!value) {
+        throw new Error('cURL 缺少 --url 对应的地址。');
+      }
+
+      url = value;
+      index += 1;
+      continue;
+    }
+
+    if (token.startsWith('--url=')) {
+      url = token.slice('--url='.length);
+      continue;
+    }
+
+    if (token === '-H' || token === '--header') {
+      const value = restTokens[index + 1];
+      if (!value) {
+        throw new Error('cURL 的请求头参数不完整。');
+      }
+
+      applyCurlHeader(headers, value);
+      index += 1;
+      continue;
+    }
+
+    if (token.startsWith('--header=')) {
+      applyCurlHeader(headers, token.slice('--header='.length));
+      continue;
+    }
+
+    if (token.startsWith('-H') && token.length > 2) {
+      applyCurlHeader(headers, token.slice(2));
+      continue;
+    }
+
+    if (
+      token === '-d' ||
+      token === '--data' ||
+      token === '--data-raw' ||
+      token === '--data-binary' ||
+      token === '--data-ascii' ||
+      token === '--data-urlencode'
+    ) {
+      const value = restTokens[index + 1];
+      if (value === undefined) {
+        throw new Error('cURL 的请求体参数不完整。');
+      }
+
+      dataParts.push(value);
+      index += 1;
+      continue;
+    }
+
+    if (
+      token.startsWith('--data=') ||
+      token.startsWith('--data-raw=') ||
+      token.startsWith('--data-binary=') ||
+      token.startsWith('--data-ascii=') ||
+      token.startsWith('--data-urlencode=')
+    ) {
+      const separatorIndex = token.indexOf('=');
+      dataParts.push(token.slice(separatorIndex + 1));
+      continue;
+    }
+
+    if (token.startsWith('-d') && token.length > 2) {
+      dataParts.push(token.slice(2));
+      continue;
+    }
+
+    if (token === '-G' || token === '--get') {
+      useGet = true;
+      continue;
+    }
+
+    if (token === '-I' || token === '--head') {
+      method = 'HEAD';
+      explicitMethod = true;
+      continue;
+    }
+
+    if (token === '-b' || token === '--cookie') {
+      const value = restTokens[index + 1];
+      if (value !== undefined) {
+        headers.Cookie = value;
+        index += 1;
+      }
+      continue;
+    }
+
+    if (!token.startsWith('-') && !url) {
+      url = token;
+    }
+  }
+
+  if (!url) {
+    throw new Error('cURL 命令里没有找到 URL。');
+  }
+
+  if (!explicitMethod && dataParts.length > 0 && !useGet) {
+    method = 'POST';
+  }
+
+  let bodyText = dataParts.join('&');
+  if (useGet) {
+    const moved = moveCurlDataToQuery(url, bodyText, headers);
+    url = moved.url;
+    bodyText = moved.bodyText;
+    method = 'GET';
+  }
+
+  const splitResult = splitReplayUrlForEditor(url, currentBaseUrl);
+
+  return {
+    method,
+    path: splitResult.path,
+    queryParamsText: splitResult.queryParamsText,
+    headersText: toPrettyJson(headers),
+    bodyText,
+  };
+}
+
+export function exportCurlCommand(
+  input: Pick<
+    ReplayRequestInput,
+    | 'baseUrl'
+    | 'variablesText'
+    | 'method'
+    | 'path'
+    | 'queryParamsText'
+    | 'headersText'
+    | 'bodyText'
+  >,
+) {
+  const resolved = resolveReplayRequest(input);
+  const lines = [
+    'curl',
+    `--request ${shellQuote(resolved.method)}`,
+    `--url ${shellQuote(resolved.url)}`,
+    ...Object.entries(resolved.headers).map(
+      ([key, value]) => `--header ${shellQuote(`${key}: ${value}`)}`,
+    ),
+  ];
+
+  if (resolved.bodyText) {
+    lines.push(`--data ${shellQuote(resolved.bodyText)}`);
+  }
+
+  return `${lines[0]} \\\n  ${lines.slice(1).join(' \\\n  ')}`;
+}
+
 function captureExecution(
   request: RequestDescriptor,
   source: RequestSource,
@@ -523,6 +736,25 @@ function bodyToText(body: RequestInit['body']): string {
   return String(body);
 }
 
+function applyCurlHeader(
+  headers: Record<string, string>,
+  headerLine: string,
+) {
+  const separatorIndex = headerLine.indexOf(':');
+  if (separatorIndex <= 0) {
+    return;
+  }
+
+  const key = headerLine.slice(0, separatorIndex).trim();
+  const value = headerLine.slice(separatorIndex + 1).trim();
+
+  if (!key) {
+    return;
+  }
+
+  headers[key] = value;
+}
+
 function parseHeadersText(headersText: string): Record<string, string> {
   const trimmed = headersText.trim();
 
@@ -639,6 +871,129 @@ function appendQueryParams(url: string, queryParams: Record<string, string>) {
   return `${url}${separator}${queryString}`;
 }
 
+function moveCurlDataToQuery(
+  url: string,
+  bodyText: string,
+  headers: Record<string, string>,
+) {
+  const trimmedBody = bodyText.trim();
+  if (!trimmedBody) {
+    return {
+      url,
+      bodyText,
+    };
+  }
+
+  const contentType = Object.entries(headers).find(([key]) =>
+    key.toLowerCase() === 'content-type',
+  )?.[1];
+  const looksLikeFormData =
+    /application\/x-www-form-urlencoded/i.test(contentType ?? '') ||
+    (!trimmedBody.startsWith('{') &&
+      !trimmedBody.startsWith('[') &&
+      trimmedBody.includes('='));
+
+  if (!looksLikeFormData) {
+    return {
+      url,
+      bodyText,
+    };
+  }
+
+  const queryParams = searchParamsToRecord(new URLSearchParams(trimmedBody));
+
+  return {
+    url: appendQueryParams(url, queryParams),
+    bodyText: '',
+  };
+}
+
+function tokenizeCurlCommand(command: string) {
+  const normalized = command.replace(/\\\r?\n/g, ' ');
+  const tokens: string[] = [];
+  let current = '';
+  let quote: 'single' | 'double' | null = null;
+  let escaping = false;
+
+  for (let index = 0; index < normalized.length; index += 1) {
+    const char = normalized[index];
+
+    if (escaping) {
+      current += char;
+      escaping = false;
+      continue;
+    }
+
+    if (quote === 'single') {
+      if (char === "'") {
+        quote = null;
+      } else {
+        current += char;
+      }
+      continue;
+    }
+
+    if (quote === 'double') {
+      if (char === '"') {
+        quote = null;
+        continue;
+      }
+
+      if (char === '\\') {
+        const nextChar = normalized[index + 1];
+        if (
+          nextChar === '"' ||
+          nextChar === '\\' ||
+          nextChar === '$' ||
+          nextChar === '`'
+        ) {
+          current += nextChar;
+          index += 1;
+          continue;
+        }
+      }
+
+      current += char;
+      continue;
+    }
+
+    if (/\s/.test(char)) {
+      if (current) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+
+    if (char === "'") {
+      quote = 'single';
+      continue;
+    }
+
+    if (char === '"') {
+      quote = 'double';
+      continue;
+    }
+
+    if (char === '\\') {
+      escaping = true;
+      continue;
+    }
+
+    current += char;
+  }
+
+  if (quote || escaping) {
+    throw new Error('cURL 命令中的引号或转义没有正确闭合。');
+  }
+
+  if (current) {
+    tokens.push(current);
+  }
+
+  return tokens;
+}
+
 function searchParamsToRecord(
   searchParams: URLSearchParams,
 ): Record<string, string> {
@@ -706,6 +1061,11 @@ function normalizePathname(pathname: string) {
 
 function toPrettyJson(value: Record<string, string>) {
   return JSON.stringify(value, null, 2);
+}
+
+function shellQuote(value: string) {
+  const escapedSingleQuote = "'\"'\"'";
+  return `'${value.replace(/'/g, escapedSingleQuote)}'`;
 }
 
 function resolveTemplateVariables(

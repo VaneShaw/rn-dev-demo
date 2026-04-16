@@ -13,7 +13,9 @@ import {
   DEFAULT_REPLAY_ENVIRONMENTS,
   DEFAULT_REQUEST_PRESETS,
   clearRequestHistory,
+  exportCurlCommand,
   getRequestHistory,
+  importCurlCommand,
   replayRequest,
   resolveReplayRequest,
   splitReplayUrlForEditor,
@@ -30,6 +32,11 @@ const EMPTY_MOCK_RESPONSE = `{
   "message": "mock success",
   "data": {}
 }`;
+const SAMPLE_CURL_COMMAND = `curl --request POST \\
+  --url 'https://dev-api.example.com/api/v1/search?page=1&pageSize=20' \\
+  --header 'Content-Type: application/json' \\
+  --header 'Authorization: Bearer demo-token' \\
+  --data '{"keyword":"codex","page":1,"pageSize":20}'`;
 
 function RequestReplayScreen(): React.JSX.Element {
   const initialPreset = DEFAULT_REQUEST_PRESETS[0];
@@ -77,6 +84,13 @@ function RequestReplayScreen(): React.JSX.Element {
     'neutral',
   );
   const [isReplaying, setIsReplaying] = useState(false);
+  const [curlInput, setCurlInput] = useState(SAMPLE_CURL_COMMAND);
+  const [curlTone, setCurlTone] = useState<'neutral' | 'success' | 'error'>(
+    'neutral',
+  );
+  const [curlMessage, setCurlMessage] = useState(
+    '支持把现成 cURL 直接导入编辑器，也可以把当前请求导出成可复现的命令。',
+  );
 
   useEffect(() => {
     return subscribeRequestHistory(() => {
@@ -111,6 +125,27 @@ function RequestReplayScreen(): React.JSX.Element {
   const preview = useMemo(
     () =>
       buildResolvedPreview({
+        baseUrl: selectedEnvironment?.baseUrl ?? '',
+        variablesText: selectedEnvironment?.variablesText ?? '{}',
+        method,
+        path: pathInput,
+        queryParamsText: queryParamsInput,
+        headersText: headersInput,
+        bodyText: bodyInput,
+      }),
+    [
+      bodyInput,
+      headersInput,
+      method,
+      pathInput,
+      queryParamsInput,
+      selectedEnvironment?.baseUrl,
+      selectedEnvironment?.variablesText,
+    ],
+  );
+  const curlExport = useMemo(
+    () =>
+      buildCurlExportPreview({
         baseUrl: selectedEnvironment?.baseUrl ?? '',
         variablesText: selectedEnvironment?.variablesText ?? '{}',
         method,
@@ -343,6 +378,51 @@ function RequestReplayScreen(): React.JSX.Element {
     setNotice('抓包历史已清空。');
   }, []);
 
+  const handleImportCurl = useCallback(() => {
+    try {
+      const imported = importCurlCommand(
+        curlInput,
+        selectedEnvironment?.baseUrl ?? '',
+      );
+      setSelectedPresetId(null);
+      setSelectedRecordId(null);
+      setRequestNameInput(
+        buildRequestNameFromPath(imported.method, imported.path || '/'),
+      );
+      setRequestGroupInput('Imported');
+      setMethod(
+        METHOD_OPTIONS.includes(imported.method as (typeof METHOD_OPTIONS)[number])
+          ? (imported.method as (typeof METHOD_OPTIONS)[number])
+          : 'GET',
+      );
+      setPathInput(imported.path || '/');
+      setQueryParamsInput(imported.queryParamsText);
+      setHeadersInput(imported.headersText);
+      setBodyInput(imported.bodyText);
+      setUseMockResponse(false);
+      setMockResponseInput(EMPTY_MOCK_RESPONSE);
+      setNoticeTone('neutral');
+      setNotice('已从 cURL 导入请求，可以继续调整、发送或保存到接口集合。');
+      setCurlTone('success');
+      setCurlMessage('cURL 已成功载入到当前编辑器。');
+    } catch (error) {
+      setCurlTone('error');
+      setCurlMessage(getErrorMessage(error));
+    }
+  }, [curlInput, selectedEnvironment?.baseUrl]);
+
+  const handleLoadCurlFromCurrent = useCallback(() => {
+    if (curlExport.error) {
+      setCurlTone('error');
+      setCurlMessage(curlExport.error);
+      return;
+    }
+
+    setCurlInput(curlExport.text);
+    setCurlTone('success');
+    setCurlMessage('已把当前请求导出成 cURL，并写回上方输入框。');
+  }, [curlExport.error, curlExport.text]);
+
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView
@@ -412,6 +492,39 @@ function RequestReplayScreen(): React.JSX.Element {
               />
             ))}
           </View>
+        </SectionCard>
+
+        <SectionCard
+          title="cURL 导入 / 导出"
+          subtitle="把后端给的 curl 直接导入编辑器，或者把当前请求导出成可复现的命令。">
+          <TextInput
+            multiline
+            value={curlInput}
+            onChangeText={setCurlInput}
+            placeholder="粘贴 cURL 命令"
+            placeholderTextColor="#98A2B3"
+            style={[styles.editor, styles.curlEditor]}
+            textAlignVertical="top"
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+
+          <View style={styles.buttonRow}>
+            <ActionButton label="导入 cURL" onPress={handleImportCurl} />
+            <ActionButton
+              label="导出到上方"
+              onPress={handleLoadCurlFromCurrent}
+              tone="secondary"
+            />
+          </View>
+
+          <InlineNotice tone={curlTone} text={curlMessage} />
+
+          {curlExport.error ? (
+            <InlineNotice tone="error" text={curlExport.error} />
+          ) : (
+            <OutputBlock title="当前请求导出" text={curlExport.text} />
+          )}
         </SectionCard>
 
         <SectionCard
@@ -964,12 +1077,15 @@ function toPrettyJson(value: Record<string, string>) {
 }
 
 function buildRequestName(record: CapturedRequestRecord) {
-  const path = record.path || record.url;
-  const trimmed = path.split('?')[0];
+  return buildRequestNameFromPath(record.method, record.path || record.url);
+}
+
+function buildRequestNameFromPath(method: string, pathOrUrl: string) {
+  const trimmed = pathOrUrl.split('?')[0];
   const segments = trimmed.split('/').filter(Boolean);
   const lastSegment = segments[segments.length - 1];
 
-  return lastSegment ? `${record.method} ${lastSegment}` : `${record.method} request`;
+  return lastSegment ? `${method} ${lastSegment}` : `${method} request`;
 }
 
 function formatJsonBlock(value: unknown) {
@@ -1019,6 +1135,28 @@ function buildResolvedPreview(input: {
       url: '',
       headersText: '',
       bodyText: '',
+      error: getErrorMessage(error),
+    };
+  }
+}
+
+function buildCurlExportPreview(input: {
+  baseUrl: string;
+  variablesText: string;
+  method: string;
+  path: string;
+  queryParamsText: string;
+  headersText: string;
+  bodyText: string;
+}) {
+  try {
+    return {
+      text: exportCurlCommand(input),
+      error: '',
+    };
+  } catch (error) {
+    return {
+      text: '',
       error: getErrorMessage(error),
     };
   }
@@ -1153,6 +1291,9 @@ const styles = StyleSheet.create({
   },
   headersEditor: {
     minHeight: 120,
+  },
+  curlEditor: {
+    minHeight: 160,
   },
   queryEditor: {
     minHeight: 92,
